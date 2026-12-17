@@ -7,6 +7,7 @@ enum RouterError: LocalizedError {
     case invalidHours
     case missingPassword
     case loginFailed(String)
+    case alreadySignedInElsewhere
     case missingToken
     case httpStatus(Int)
     case kidsTimerDisabled
@@ -24,6 +25,8 @@ enum RouterError: LocalizedError {
                 String(localized: "Sign-in failed (%@). Check your username and password."),
                 detail
             )
+        case .alreadySignedInElsewhere:
+            String(localized: "Another device or browser is signed in to the router. Sign out there or wait a few minutes and try again.")
         case .missingToken:
             String(localized: "Could not read the router token.")
         case .httpStatus(let code):
@@ -76,59 +79,70 @@ struct RouterClient: Sendable {
 
     /// Sets the Kids Timer temporary cancel hours (1..12) or 0 to resume immediately.
     /// Returns the observed `kids_timer_enable` state if readable.
+    /// If this call had to sign in, it signs back out afterward so other devices are not locked out.
     @discardableResult
-    func setCancelHours(_ hours: Int, baseURL: URL, username: String, password: String?) async throws -> Bool? {
+    func setCancelHours(_ hours: Int, baseURL: URL, username: String, password: String?) async throws -> (kidsTimerEnabled: Bool?, signedOut: Bool) {
         guard (0...12).contains(hours) else {
             throw RouterError.invalidHours
         }
-        if try await !isSignedIn(baseURL: baseURL) {
-            try await signIn(baseURL: baseURL, username: username, password: password)
-        }
+        var didSignIn = false
+        let enabled: Bool?
+        do {
+            if try await !isSignedIn(baseURL: baseURL) {
+                try await signIn(baseURL: baseURL, username: username, password: password)
+                didSignIn = true
+            }
 
-        let rootURL = baseURL.appendingPathComponent("/")
-        var html = try await getASCII(url: rootURL, referer: rootURL)
-        if !html.contains("apply_abstract.cgi") {
-            try await signIn(baseURL: baseURL, username: username, password: password)
-            html = try await getASCII(url: rootURL, referer: rootURL)
-        }
+            let rootURL = baseURL.appendingPathComponent("/")
+            var html = try await getASCII(url: rootURL, referer: rootURL)
+            if !html.contains("apply_abstract.cgi") {
+                try await signIn(baseURL: baseURL, username: username, password: password)
+                didSignIn = true
+                html = try await getASCII(url: rootURL, referer: rootURL)
+            }
 
-        guard let token = Self.extractToken(from: html) else {
-            throw RouterError.missingToken
-        }
+            guard let token = Self.extractToken(from: html) else {
+                throw RouterError.missingToken
+            }
 
-        let enabled = try? await fetchKidsTimerEnabled(baseURL: baseURL, token: token)
-        if hours > 0, enabled == false {
-            throw RouterError.kidsTimerDisabled
-        }
+            enabled = try? await fetchKidsTimerEnabled(baseURL: baseURL, token: token)
+            if hours > 0, enabled == false {
+                throw RouterError.kidsTimerDisabled
+            }
 
-        let pairs: [(String, String)] = [
-            ("ARC_Kids_Timer_Cancel_Hours", String(hours)),
-            ("action", "ui_kids_timer_set_cancel_hours"),
-            ("action_params", "blink_time=5"),
-            ("httoken", token),
-        ]
-        guard let body = Self.encodeForm(pairs, token: token) else {
-            throw RouterError.missingToken
-        }
+            let pairs: [(String, String)] = [
+                ("ARC_Kids_Timer_Cancel_Hours", String(hours)),
+                ("action", "ui_kids_timer_set_cancel_hours"),
+                ("action_params", "blink_time=5"),
+                ("httoken", token),
+            ]
+            guard let body = Self.encodeForm(pairs, token: token) else {
+                throw RouterError.missingToken
+            }
 
-        var request = URLRequest(url: baseURL.appendingPathComponent("apply_abstract.cgi"))
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
-        request.setValue(baseURL.absoluteString, forHTTPHeaderField: "Origin")
-        request.setValue(rootURL.absoluteString, forHTTPHeaderField: "Referer")
-        request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
-        request.httpBody = Data(body.utf8)
+            var request = URLRequest(url: baseURL.appendingPathComponent("apply_abstract.cgi"))
+            request.httpMethod = "POST"
+            request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+            request.setValue(baseURL.absoluteString, forHTTPHeaderField: "Origin")
+            request.setValue(rootURL.absoluteString, forHTTPHeaderField: "Referer")
+            request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+            request.httpBody = Data(body.utf8)
 
-        let (data, response) = try await session.data(for: request)
-        try validate(response)
-        let responseText = String(data: data, encoding: .isoLatin1) ?? ""
-        let landed = response.url?.lastPathComponent.lowercased() ?? ""
-        if landed == "login.html"
-            || responseText.contains("login.cgi")
-            || responseText.contains("form_PASSWORD") {
-            throw RouterError.loginFailed("apply->\(landed.isEmpty ? "login" : landed)")
+            let (data, response) = try await session.data(for: request)
+            try validate(response)
+            let responseText = String(data: data, encoding: .isoLatin1) ?? ""
+            let landed = response.url?.lastPathComponent.lowercased() ?? ""
+            if landed == "login.html"
+                || responseText.contains("login.cgi")
+                || responseText.contains("form_PASSWORD") {
+                throw RouterError.loginFailed("apply->\(landed.isEmpty ? "login" : landed)")
+            }
+        } catch {
+            if didSignIn { await signOutQuietly(baseURL: baseURL) }
+            throw error
         }
-        return enabled
+        let signedOut = didSignIn ? await signOutQuietly(baseURL: baseURL) : false
+        return (enabled, signedOut)
     }
 
     // MARK: - Private HTTP helpers
@@ -187,9 +201,18 @@ struct RouterClient: Sendable {
         try validate(response)
 
         let landed = response.url?.lastPathComponent.lowercased() ?? ""
+        if landed == "loginexclude.html" {
+            throw RouterError.alreadySignedInElsewhere
+        }
         guard try await isSignedIn(baseURL: baseURL) else {
             throw RouterError.loginFailed("login->\(landed.isEmpty ? "state=0" : landed)")
         }
+    }
+
+    @discardableResult
+    private func signOutQuietly(baseURL: URL) async -> Bool {
+        let logoutURL = baseURL.appendingPathComponent("logout.html")
+        return (try? await getASCII(url: logoutURL, referer: baseURL.appendingPathComponent("/"))) != nil
     }
 
     private func fetchKidsTimerEnabled(baseURL: URL, token: String) async throws -> Bool? {

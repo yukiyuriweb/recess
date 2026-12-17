@@ -88,7 +88,7 @@ final class RecessModel: ObservableObject {
     }
 
     var badgeColor: Color {
-        if activePausedUntil != nil { return .blue }
+        if activePausedUntil != nil { return .accentColor }
         switch routerStatus {
         case .signedIn(true): return .green
         case .signedIn(false): return .secondary
@@ -260,7 +260,7 @@ final class RecessModel: ObservableObject {
         Task {
             defer { isBusy = false }
             do {
-                let enabled = try await client.setCancelHours(hours, baseURL: url, username: user, password: password)
+                let result = try await client.setCancelHours(hours, baseURL: url, username: user, password: password)
                 if hours > 0 {
                     let until = Date().addingTimeInterval(Double(hours) * 3600)
                     setPausedUntil(until)
@@ -272,7 +272,7 @@ final class RecessModel: ObservableObject {
                     setPausedUntil(nil)
                     statusMessage = String(localized: "Resumed timer.")
                 }
-                routerStatus = .signedIn(kidsTimerEnabled: enabled)
+                routerStatus = result.signedOut ? .signedOut : .signedIn(kidsTimerEnabled: result.kidsTimerEnabled)
             } catch {
                 statusMessage = nil
                 errorMessage = error.localizedDescription
