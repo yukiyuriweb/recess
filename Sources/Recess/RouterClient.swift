@@ -86,69 +86,63 @@ struct RouterClient: Sendable {
             throw RouterError.invalidHours
         }
         var didSignIn = false
-        if try await !isSignedIn(baseURL: baseURL) {
-            try await signIn(baseURL: baseURL, username: username, password: password)
-            didSignIn = true
-        }
-
-        let rootURL = baseURL.appendingPathComponent("/")
-        var html = try await getASCII(url: rootURL, referer: rootURL)
-        if !html.contains("apply_abstract.cgi") {
-            try await signIn(baseURL: baseURL, username: username, password: password)
-            didSignIn = true
-            html = try await getASCII(url: rootURL, referer: rootURL)
-        }
-
-        guard let token = Self.extractToken(from: html) else {
-            if didSignIn { await signOutQuietly(baseURL: baseURL) }
-            throw RouterError.missingToken
-        }
-
-        let enabled = try? await fetchKidsTimerEnabled(baseURL: baseURL, token: token)
-        if hours > 0, enabled == false {
-            if didSignIn { await signOutQuietly(baseURL: baseURL) }
-            throw RouterError.kidsTimerDisabled
-        }
-
-        let pairs: [(String, String)] = [
-            ("ARC_Kids_Timer_Cancel_Hours", String(hours)),
-            ("action", "ui_kids_timer_set_cancel_hours"),
-            ("action_params", "blink_time=5"),
-            ("httoken", token),
-        ]
-        guard let body = Self.encodeForm(pairs, token: token) else {
-            if didSignIn { await signOutQuietly(baseURL: baseURL) }
-            throw RouterError.missingToken
-        }
-
-        var request = URLRequest(url: baseURL.appendingPathComponent("apply_abstract.cgi"))
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
-        request.setValue(baseURL.absoluteString, forHTTPHeaderField: "Origin")
-        request.setValue(rootURL.absoluteString, forHTTPHeaderField: "Referer")
-        request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
-        request.httpBody = Data(body.utf8)
-
-        let (data, response): (Data, URLResponse)
+        let enabled: Bool?
         do {
-            (data, response) = try await session.data(for: request)
+            if try await !isSignedIn(baseURL: baseURL) {
+                try await signIn(baseURL: baseURL, username: username, password: password)
+                didSignIn = true
+            }
+
+            let rootURL = baseURL.appendingPathComponent("/")
+            var html = try await getASCII(url: rootURL, referer: rootURL)
+            if !html.contains("apply_abstract.cgi") {
+                try await signIn(baseURL: baseURL, username: username, password: password)
+                didSignIn = true
+                html = try await getASCII(url: rootURL, referer: rootURL)
+            }
+
+            guard let token = Self.extractToken(from: html) else {
+                throw RouterError.missingToken
+            }
+
+            enabled = try? await fetchKidsTimerEnabled(baseURL: baseURL, token: token)
+            if hours > 0, enabled == false {
+                throw RouterError.kidsTimerDisabled
+            }
+
+            let pairs: [(String, String)] = [
+                ("ARC_Kids_Timer_Cancel_Hours", String(hours)),
+                ("action", "ui_kids_timer_set_cancel_hours"),
+                ("action_params", "blink_time=5"),
+                ("httoken", token),
+            ]
+            guard let body = Self.encodeForm(pairs, token: token) else {
+                throw RouterError.missingToken
+            }
+
+            var request = URLRequest(url: baseURL.appendingPathComponent("apply_abstract.cgi"))
+            request.httpMethod = "POST"
+            request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+            request.setValue(baseURL.absoluteString, forHTTPHeaderField: "Origin")
+            request.setValue(rootURL.absoluteString, forHTTPHeaderField: "Referer")
+            request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+            request.httpBody = Data(body.utf8)
+
+            let (data, response) = try await session.data(for: request)
             try validate(response)
+            let responseText = String(data: data, encoding: .isoLatin1) ?? ""
+            let landed = response.url?.lastPathComponent.lowercased() ?? ""
+            if landed == "login.html"
+                || responseText.contains("login.cgi")
+                || responseText.contains("form_PASSWORD") {
+                throw RouterError.loginFailed("apply->\(landed.isEmpty ? "login" : landed)")
+            }
         } catch {
             if didSignIn { await signOutQuietly(baseURL: baseURL) }
             throw error
         }
-        let responseText = String(data: data, encoding: .isoLatin1) ?? ""
-        let landed = response.url?.lastPathComponent.lowercased() ?? ""
-        if landed == "login.html"
-            || responseText.contains("login.cgi")
-            || responseText.contains("form_PASSWORD") {
-            if didSignIn { await signOutQuietly(baseURL: baseURL) }
-            throw RouterError.loginFailed("apply->\(landed.isEmpty ? "login" : landed)")
-        }
-        if didSignIn {
-            await signOutQuietly(baseURL: baseURL)
-        }
-        return (enabled, didSignIn)
+        let signedOut = didSignIn ? await signOutQuietly(baseURL: baseURL) : false
+        return (enabled, signedOut)
     }
 
     // MARK: - Private HTTP helpers
@@ -215,9 +209,10 @@ struct RouterClient: Sendable {
         }
     }
 
-    private func signOutQuietly(baseURL: URL) async {
+    @discardableResult
+    private func signOutQuietly(baseURL: URL) async -> Bool {
         let logoutURL = baseURL.appendingPathComponent("logout.html")
-        _ = try? await getASCII(url: logoutURL, referer: baseURL.appendingPathComponent("/"))
+        return (try? await getASCII(url: logoutURL, referer: baseURL.appendingPathComponent("/"))) != nil
     }
 
     private func fetchKidsTimerEnabled(baseURL: URL, token: String) async throws -> Bool? {
