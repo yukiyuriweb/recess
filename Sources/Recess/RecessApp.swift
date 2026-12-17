@@ -4,7 +4,7 @@ import SwiftUI
 @main
 struct RecessApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
-    @StateObject private var model = RecessModel()
+    @ObservedObject private var model = RecessModel.shared
 
     var body: some Scene {
         MenuBarExtra {
@@ -18,6 +18,11 @@ struct RecessApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first else { return }
+        RecessModel.shared.handleURL(url)
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         let alert = NSAlert()
         alert.messageText = String(localized: "Recess is running in the menu bar")

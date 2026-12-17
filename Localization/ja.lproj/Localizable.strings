@@ -38,7 +38,7 @@
 "Invalid pause duration." = "一時解除の時間が正しくありません。";
 "Failed to save password to Keychain (error %d)." = "パスワードをキーチェーンに保存できませんでした（エラー %d）。";
 "Password is required to sign in." = "ログインするにはパスワードを設定してください。";
-"Sign-in failed. Check your username and password." = "ログインに失敗しました。ユーザー名とパスワードを確認してください。";
+"Sign-in failed (%@). Check your username and password." = "ログインに失敗しました（%@）。ユーザー名とパスワードを確認してください。";
 "Could not read the router token." = "ルーターからトークンを取得できませんでした。";
 "The router returned HTTP %d." = "ルーターから HTTP %d が返されました。";
 "Kids Timer is currently turned off on the router." = "ルーター側のキッズタイマーが無効になっています。";
