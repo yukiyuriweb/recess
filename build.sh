@@ -41,6 +41,16 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <dict>
         <key>NSAllowsLocalNetworking</key><true/>
     </dict>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>local.recess</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>recess</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST

@@ -12,6 +12,13 @@ Requires macOS 26 or later and Swift 6.2.
 
 The app is installed to `~/Applications/Recess.app`. Your router password is stored in the macOS Keychain under service `local.recess`.
 
+## URL scheme (Shortcuts / Siri)
+
+Recess registers the `recess://` URL scheme so you can trigger it from Apple Shortcuts (and invoke the shortcut by name with Siri):
+
+- Pause for 1–12 hours: `recess://pause?hours=1` (e.g. `1`, `2`, `6`)
+- Resume immediately: `recess://resume`
+
 ## Notes
 
 - Tested against Buffalo WSR-3200AX4S firmware 1.47.

@@ -6,7 +6,7 @@ enum RouterError: LocalizedError {
     case invalidURL
     case invalidHours
     case missingPassword
-    case loginFailed
+    case loginFailed(String)
     case missingToken
     case httpStatus(Int)
     case kidsTimerDisabled
@@ -19,8 +19,11 @@ enum RouterError: LocalizedError {
             String(localized: "Invalid pause duration.")
         case .missingPassword:
             String(localized: "Password is required to sign in.")
-        case .loginFailed:
-            String(localized: "Sign-in failed. Check your username and password.")
+        case .loginFailed(let detail):
+            String.localizedStringWithFormat(
+                String(localized: "Sign-in failed (%@). Check your username and password."),
+                detail
+            )
         case .missingToken:
             String(localized: "Could not read the router token.")
         case .httpStatus(let code):
@@ -41,6 +44,7 @@ struct RouterClient: Sendable {
     private static let spacerGIFPrefix = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
 
     private let session: URLSession
+    private let cookieStorage: HTTPCookieStorage?
 
     init() {
         let config = URLSessionConfiguration.ephemeral
@@ -49,6 +53,10 @@ struct RouterClient: Sendable {
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 15
         config.httpCookieAcceptPolicy = .always
+        config.httpAdditionalHeaders = [
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+        ]
+        self.cookieStorage = config.httpCookieStorage
         self.session = URLSession(configuration: config)
     }
 
@@ -57,7 +65,8 @@ struct RouterClient: Sendable {
         guard try await isSignedIn(baseURL: baseURL) else {
             return .signedOut
         }
-        let html = try await getASCII(url: baseURL.appendingPathComponent("/"))
+        let rootURL = baseURL.appendingPathComponent("/")
+        let html = try await getASCII(url: rootURL, referer: rootURL)
         guard let token = Self.extractToken(from: html) else {
             return .signedIn(kidsTimerEnabled: nil)
         }
@@ -76,10 +85,11 @@ struct RouterClient: Sendable {
             try await signIn(baseURL: baseURL, username: username, password: password)
         }
 
-        var html = try await getASCII(url: baseURL.appendingPathComponent("/"))
+        let rootURL = baseURL.appendingPathComponent("/")
+        var html = try await getASCII(url: rootURL, referer: rootURL)
         if !html.contains("apply_abstract.cgi") {
             try await signIn(baseURL: baseURL, username: username, password: password)
-            html = try await getASCII(url: baseURL.appendingPathComponent("/"))
+            html = try await getASCII(url: rootURL, referer: rootURL)
         }
 
         guard let token = Self.extractToken(from: html) else {
@@ -105,17 +115,18 @@ struct RouterClient: Sendable {
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
         request.setValue(baseURL.absoluteString, forHTTPHeaderField: "Origin")
-        request.setValue(baseURL.appendingPathComponent("/").absoluteString, forHTTPHeaderField: "Referer")
+        request.setValue(rootURL.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
         request.httpBody = Data(body.utf8)
 
         let (data, response) = try await session.data(for: request)
         try validate(response)
         let responseText = String(data: data, encoding: .isoLatin1) ?? ""
-        if response.url?.lastPathComponent.lowercased() == "login.html"
+        let landed = response.url?.lastPathComponent.lowercased() ?? ""
+        if landed == "login.html"
             || responseText.contains("login.cgi")
             || responseText.contains("form_PASSWORD") {
-            throw RouterError.loginFailed
+            throw RouterError.loginFailed("apply->\(landed.isEmpty ? "login" : landed)")
         }
         return enabled
     }
@@ -130,7 +141,7 @@ struct RouterClient: Sendable {
         guard let url = components.url else {
             throw RouterError.invalidURL
         }
-        let text = try await getASCII(url: url)
+        let text = try await getASCII(url: url, referer: baseURL.appendingPathComponent("/"))
         return text.contains("parseInt(\"1\")")
     }
 
@@ -138,7 +149,8 @@ struct RouterClient: Sendable {
         guard let password, !password.isEmpty else {
             throw RouterError.missingPassword
         }
-        let loginHTML = try await getASCII(url: baseURL.appendingPathComponent("login.html"))
+        let loginURL = baseURL.appendingPathComponent("login.html")
+        let loginHTML = try await getASCII(url: loginURL, referer: loginURL)
         guard let token = Self.extractToken(from: loginHTML) else {
             throw RouterError.missingToken
         }
@@ -154,17 +166,29 @@ struct RouterClient: Sendable {
             .map { "\(Self.formEncode($0.0))=\(Self.formEncode($0.1))" }
             .joined(separator: "&")
 
+        if let host = baseURL.host,
+           let cookie = HTTPCookie(properties: [
+               .domain: host,
+               .path: "/",
+               .name: "mobile",
+               .value: "false",
+           ]) {
+            cookieStorage?.setCookie(cookie)
+        }
+
         var request = URLRequest(url: baseURL.appendingPathComponent("login.cgi"))
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue(baseURL.appendingPathComponent("login.html").absoluteString, forHTTPHeaderField: "Referer")
+        request.setValue(baseURL.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue(loginURL.absoluteString, forHTTPHeaderField: "Referer")
         request.httpBody = Data(body.utf8)
 
         let (_, response) = try await session.data(for: request)
         try validate(response)
 
+        let landed = response.url?.lastPathComponent.lowercased() ?? ""
         guard try await isSignedIn(baseURL: baseURL) else {
-            throw RouterError.loginFailed
+            throw RouterError.loginFailed("login->\(landed.isEmpty ? "state=0" : landed)")
         }
     }
 
@@ -180,15 +204,17 @@ struct RouterClient: Sendable {
         guard let url = components.url else {
             throw RouterError.invalidURL
         }
-        let text = try await getASCII(url: url)
+        let text = try await getASCII(url: url, referer: baseURL.appendingPathComponent("/"))
         guard let match = text.firstMatch(of: /kids_timer_enable\s*=\s*"?([01])"?/) else {
             return nil
         }
         return match.1 == "1"
     }
 
-    private func getASCII(url: URL) async throws -> String {
-        let (data, response) = try await session.data(from: url)
+    private func getASCII(url: URL, referer: URL) async throws -> String {
+        var request = URLRequest(url: url)
+        request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
+        let (data, response) = try await session.data(for: request)
         try validate(response)
         // Router pages are EUC-JP; ISO-Latin-1 preserves every byte losslessly for ASCII parsing.
         return String(data: data, encoding: .isoLatin1) ?? ""

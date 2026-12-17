@@ -1,9 +1,11 @@
 import AppKit
 import Foundation
+import ServiceManagement
 import SwiftUI
 
 @MainActor
 final class RecessModel: ObservableObject {
+    static let shared = RecessModel()
     static let defaultURL = "http://192.168.11.1"
     static let defaultUsername = "admin"
     static let pauseOptions = [1, 2, 6]
@@ -12,6 +14,7 @@ final class RecessModel: ObservableObject {
         static let routerURL = "routerURL"
         static let username = "username"
         static let pausedUntil = "pausedUntil"
+        static let registeredOpenAtLogin = "registeredOpenAtLogin"
     }
 
     private let client = RouterClient()
@@ -22,6 +25,7 @@ final class RecessModel: ObservableObject {
     @Published var routerURLString: String
     @Published var username: String
     @Published var hasPassword: Bool
+    @Published var openAtLogin = false
     @Published var routerStatus: RouterStatus?
     @Published var pausedUntil: Date?
     @Published var isBusy = false
@@ -37,6 +41,8 @@ final class RecessModel: ObservableObject {
         self.routerURLString = savedURL
         self.username = savedUser
         self.hasPassword = Keychain.hasPassword()
+        registerAtLoginOnce()
+        self.openAtLogin = SMAppService.mainApp.status == .enabled
 
         let timestamp = defaults.double(forKey: DefaultsKey.pausedUntil)
         if timestamp > 0 {
@@ -94,6 +100,7 @@ final class RecessModel: ObservableObject {
 
     func refreshStatus() {
         pruneExpiredPause()
+        openAtLogin = SMAppService.mainApp.status == .enabled
         cancelRefresh()
         guard let url = Self.normalizedBaseURL(from: routerURLString) else {
             routerStatus = nil
@@ -162,6 +169,70 @@ final class RecessModel: ObservableObject {
         showSettings = false
         refreshStatus()
         return true
+    }
+
+    enum URLAction: Equatable {
+        case pause(Int)
+        case resume
+    }
+
+    func handleURL(_ url: URL) {
+        switch Self.parseURL(url) {
+        case .pause(let hours):
+            pause(hours: hours)
+        case .resume:
+            resume()
+        case nil:
+            break
+        }
+    }
+
+    static func parseURL(_ url: URL) -> URLAction? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "recess",
+              let action = components.host?.lowercased(),
+              components.path.isEmpty || components.path == "/" else {
+            return nil
+        }
+        switch action {
+        case "pause":
+            guard let raw = components.queryItems?.first(where: { $0.name == "hours" })?.value,
+                  let hours = Int(raw),
+                  (1...12).contains(hours) else {
+                return nil
+            }
+            return .pause(hours)
+        case "resume":
+            return .resume
+        default:
+            return nil
+        }
+    }
+
+    func setOpenAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            UserDefaults.standard.set(true, forKey: DefaultsKey.registeredOpenAtLogin)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+            statusMessage = nil
+        }
+        openAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    private func registerAtLoginOnce() {
+        guard !UserDefaults.standard.bool(forKey: DefaultsKey.registeredOpenAtLogin) else { return }
+        do {
+            try SMAppService.mainApp.register()
+            UserDefaults.standard.set(true, forKey: DefaultsKey.registeredOpenAtLogin)
+        } catch {
+            NSLog("Recess couldn't register to open at login: %@", error.localizedDescription)
+        }
     }
 
     func openAdminPage() {
