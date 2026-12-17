@@ -121,7 +121,7 @@ private struct PanelView: View {
                         Text(label(for: hours))
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glass)
                     .controlSize(.large)
                     .disabled(model.isBusy)
                 }
