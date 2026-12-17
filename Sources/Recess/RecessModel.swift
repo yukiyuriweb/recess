@@ -15,6 +15,9 @@ final class RecessModel: ObservableObject {
     }
 
     private let client = RouterClient()
+    private var refreshTask: Task<Void, Never>?
+    private var refreshID: UUID?
+    private var expirationTask: Task<Void, Never>?
 
     @Published var routerURLString: String
     @Published var username: String
@@ -33,13 +36,14 @@ final class RecessModel: ObservableObject {
         let savedUser = defaults.string(forKey: DefaultsKey.username) ?? Self.defaultUsername
         self.routerURLString = savedURL
         self.username = savedUser
-        self.hasPassword = Keychain.loadPassword() != nil
+        self.hasPassword = Keychain.hasPassword()
 
         let timestamp = defaults.double(forKey: DefaultsKey.pausedUntil)
         if timestamp > 0 {
             let date = Date(timeIntervalSince1970: timestamp)
             if date > Date() {
                 self.pausedUntil = date
+                scheduleExpiration(for: date)
             } else {
                 defaults.removeObject(forKey: DefaultsKey.pausedUntil)
             }
@@ -69,7 +73,7 @@ final class RecessModel: ObservableObject {
         case .signedIn(let enabled):
             if enabled == true { return String(localized: "Timer On") }
             if enabled == false { return String(localized: "Timer Off") }
-            return String(localized: "Timer On")
+            return String(localized: "Signed In")
         case .signedOut:
             return String(localized: "Signed Out")
         case nil:
@@ -82,7 +86,7 @@ final class RecessModel: ObservableObject {
         switch routerStatus {
         case .signedIn(true): return .green
         case .signedIn(false): return .secondary
-        case .signedIn(nil): return .green
+        case .signedIn(nil): return .secondary
         case .signedOut: return .orange
         case nil: return .secondary
         }
@@ -90,16 +94,28 @@ final class RecessModel: ObservableObject {
 
     func refreshStatus() {
         pruneExpiredPause()
-        guard let url = normalizedBaseURL() else {
+        cancelRefresh()
+        guard let url = Self.normalizedBaseURL(from: routerURLString) else {
             routerStatus = nil
             return
         }
+        let id = UUID()
+        refreshID = id
         isRefreshing = true
-        Task {
-            defer { isRefreshing = false }
+        refreshTask = Task {
+            defer {
+                if refreshID == id {
+                    isRefreshing = false
+                    refreshTask = nil
+                    refreshID = nil
+                }
+            }
             do {
-                routerStatus = try await client.fetchStatus(baseURL: url)
+                let status = try await client.fetchStatus(baseURL: url)
+                guard !Task.isCancelled, refreshID == id else { return }
+                routerStatus = status
             } catch {
+                guard !Task.isCancelled, refreshID == id else { return }
                 routerStatus = nil
             }
         }
@@ -113,29 +129,43 @@ final class RecessModel: ObservableObject {
         submit(hours: 0)
     }
 
-    func saveSettings(url: String, username: String, password: String) {
+    func saveSettings(url: String, username: String, password: String) -> Bool {
         let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidateURL = trimmedURL.isEmpty ? Self.defaultURL : trimmedURL
+        guard let normalized = Self.normalizedBaseURL(from: candidateURL) else {
+            errorMessage = RouterError.invalidURL.errorDescription
+            statusMessage = nil
+            return false
+        }
+
+        if !password.isEmpty {
+            do {
+                try Keychain.savePassword(password)
+                hasPassword = true
+            } catch {
+                errorMessage = error.localizedDescription
+                statusMessage = nil
+                return false
+            }
+        }
+
         let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        routerURLString = trimmedURL.isEmpty ? Self.defaultURL : trimmedURL
+        routerURLString = normalized.absoluteString
         self.username = trimmedUser.isEmpty ? Self.defaultUsername : trimmedUser
 
         let defaults = UserDefaults.standard
         defaults.set(routerURLString, forKey: DefaultsKey.routerURL)
         defaults.set(self.username, forKey: DefaultsKey.username)
 
-        if !password.isEmpty {
-            Keychain.savePassword(password)
-            hasPassword = true
-        }
-
         errorMessage = nil
         statusMessage = String(localized: "Settings saved.")
         showSettings = false
         refreshStatus()
+        return true
     }
 
     func openAdminPage() {
-        guard let url = normalizedBaseURL() else { return }
+        guard let url = Self.normalizedBaseURL(from: routerURLString) else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -143,11 +173,12 @@ final class RecessModel: ObservableObject {
 
     private func submit(hours: Int) {
         guard !isBusy else { return }
-        guard let url = normalizedBaseURL() else {
+        guard let url = Self.normalizedBaseURL(from: routerURLString) else {
             errorMessage = RouterError.invalidURL.errorDescription
             statusMessage = nil
             return
         }
+        cancelRefresh()
         let user = username.isEmpty ? Self.defaultUsername : username
         let password = Keychain.loadPassword()
 
@@ -158,7 +189,7 @@ final class RecessModel: ObservableObject {
         Task {
             defer { isBusy = false }
             do {
-                try await client.setCancelHours(hours, baseURL: url, username: user, password: password)
+                let enabled = try await client.setCancelHours(hours, baseURL: url, username: user, password: password)
                 if hours > 0 {
                     let until = Date().addingTimeInterval(Double(hours) * 3600)
                     setPausedUntil(until)
@@ -170,7 +201,7 @@ final class RecessModel: ObservableObject {
                     setPausedUntil(nil)
                     statusMessage = String(localized: "Resumed timer.")
                 }
-                routerStatus = .signedIn(kidsTimerEnabled: true)
+                routerStatus = .signedIn(kidsTimerEnabled: enabled)
             } catch {
                 statusMessage = nil
                 errorMessage = error.localizedDescription
@@ -181,13 +212,37 @@ final class RecessModel: ObservableObject {
         }
     }
 
+    private func cancelRefresh() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        refreshID = nil
+        isRefreshing = false
+    }
+
     private func setPausedUntil(_ date: Date?) {
+        expirationTask?.cancel()
+        expirationTask = nil
         pausedUntil = date
         let defaults = UserDefaults.standard
         if let date {
             defaults.set(date.timeIntervalSince1970, forKey: DefaultsKey.pausedUntil)
+            scheduleExpiration(for: date)
         } else {
             defaults.removeObject(forKey: DefaultsKey.pausedUntil)
+        }
+    }
+
+    private func scheduleExpiration(for date: Date) {
+        expirationTask?.cancel()
+        let delay = date.timeIntervalSinceNow
+        guard delay > 0 else {
+            pruneExpiredPause()
+            return
+        }
+        expirationTask = Task {
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            pruneExpiredPause()
         }
     }
 
@@ -197,16 +252,19 @@ final class RecessModel: ObservableObject {
         }
     }
 
-    private func normalizedBaseURL() -> URL? {
-        let trimmed = routerURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func normalizedBaseURL(from raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let withScheme = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
         guard var components = URLComponents(string: withScheme),
-              let scheme = components.scheme,
+              let scheme = components.scheme?.lowercased(),
               (scheme == "http" || scheme == "https"),
               let host = components.host, !host.isEmpty else {
             return nil
         }
+        components.scheme = scheme
+        components.user = nil
+        components.password = nil
         components.path = ""
         components.query = nil
         components.fragment = nil

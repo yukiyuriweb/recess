@@ -4,6 +4,7 @@ import Foundation
 
 enum RouterError: LocalizedError {
     case invalidURL
+    case invalidHours
     case missingPassword
     case loginFailed
     case missingToken
@@ -14,6 +15,8 @@ enum RouterError: LocalizedError {
         switch self {
         case .invalidURL:
             String(localized: "Invalid router URL.")
+        case .invalidHours:
+            String(localized: "Invalid pause duration.")
         case .missingPassword:
             String(localized: "Password is required to sign in.")
         case .loginFailed:
@@ -63,7 +66,12 @@ struct RouterClient: Sendable {
     }
 
     /// Sets the Kids Timer temporary cancel hours (1..12) or 0 to resume immediately.
-    func setCancelHours(_ hours: Int, baseURL: URL, username: String, password: String?) async throws {
+    /// Returns the observed `kids_timer_enable` state if readable.
+    @discardableResult
+    func setCancelHours(_ hours: Int, baseURL: URL, username: String, password: String?) async throws -> Bool? {
+        guard (0...12).contains(hours) else {
+            throw RouterError.invalidHours
+        }
         if try await !isSignedIn(baseURL: baseURL) {
             try await signIn(baseURL: baseURL, username: username, password: password)
         }
@@ -78,7 +86,8 @@ struct RouterClient: Sendable {
             throw RouterError.missingToken
         }
 
-        if hours > 0, let enabled = try? await fetchKidsTimerEnabled(baseURL: baseURL, token: token), !enabled {
+        let enabled = try? await fetchKidsTimerEnabled(baseURL: baseURL, token: token)
+        if hours > 0, enabled == false {
             throw RouterError.kidsTimerDisabled
         }
 
@@ -100,16 +109,28 @@ struct RouterClient: Sendable {
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
         request.httpBody = Data(body.utf8)
 
-        let (_, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request)
         try validate(response)
+        let responseText = String(data: data, encoding: .isoLatin1) ?? ""
+        if response.url?.lastPathComponent.lowercased() == "login.html"
+            || responseText.contains("login.cgi")
+            || responseText.contains("form_PASSWORD") {
+            throw RouterError.loginFailed
+        }
+        return enabled
     }
 
     // MARK: - Private HTTP helpers
 
     private func isSignedIn(baseURL: URL) async throws -> Bool {
-        var components = URLComponents(url: baseURL.appendingPathComponent("js/login_state.js"), resolvingAgainstBaseURL: false)!
+        guard var components = URLComponents(url: baseURL.appendingPathComponent("js/login_state.js"), resolvingAgainstBaseURL: false) else {
+            throw RouterError.invalidURL
+        }
         components.queryItems = [URLQueryItem(name: "_", value: Self.timestampMillis())]
-        let text = try await getASCII(url: components.url!)
+        guard let url = components.url else {
+            throw RouterError.invalidURL
+        }
+        let text = try await getASCII(url: url)
         return text.contains("parseInt(\"1\")")
     }
 
@@ -148,16 +169,22 @@ struct RouterClient: Sendable {
     }
 
     private func fetchKidsTimerEnabled(baseURL: URL, token: String) async throws -> Bool? {
-        var components = URLComponents(url: baseURL.appendingPathComponent("cgi/cgi_kids_timer_basic.js"), resolvingAgainstBaseURL: false)!
+        guard var components = URLComponents(url: baseURL.appendingPathComponent("cgi/cgi_kids_timer_basic.js"), resolvingAgainstBaseURL: false) else {
+            throw RouterError.invalidURL
+        }
         components.queryItems = [
             URLQueryItem(name: "_tn", value: token),
             URLQueryItem(name: "_t", value: Self.timestampMillis()),
             URLQueryItem(name: "_", value: Self.timestampMillis()),
         ]
-        let text = try await getASCII(url: components.url!)
-        if text.contains("kids_timer_enable = 1") { return true }
-        if text.contains("kids_timer_enable = 0") { return false }
-        return nil
+        guard let url = components.url else {
+            throw RouterError.invalidURL
+        }
+        let text = try await getASCII(url: url)
+        guard let match = text.firstMatch(of: /kids_timer_enable\s*=\s*"?([01])"?/) else {
+            return nil
+        }
+        return match.1 == "1"
     }
 
     private func getASCII(url: URL) async throws -> String {

@@ -24,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = String(localized: "Click its icon in the menu bar to pause the Kids Timer. If you can't see it, the menu bar may have no room for it, or it may be turned off in System Settings › Menu Bar.")
         alert.addButton(withTitle: String(localized: "OK"))
         alert.addButton(withTitle: String(localized: "Quit Recess"))
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         if alert.runModal() == .alertSecondButtonReturn {
             NSApp.terminate(nil)
         }
@@ -157,8 +157,9 @@ private struct PanelView: View {
             HStack {
                 Spacer()
                 Button(String(localized: "Save")) {
-                    model.saveSettings(url: draftURL, username: draftUsername, password: draftPassword)
-                    draftPassword = ""
+                    if model.saveSettings(url: draftURL, username: draftUsername, password: draftPassword) {
+                        draftPassword = ""
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -169,6 +170,9 @@ private struct PanelView: View {
         .onAppear {
             draftURL = model.routerURLString
             draftUsername = model.username
+            draftPassword = ""
+        }
+        .onDisappear {
             draftPassword = ""
         }
     }

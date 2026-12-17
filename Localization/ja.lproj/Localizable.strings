@@ -2,6 +2,7 @@
 "Paused until %@" = "%@ まで一時解除中";
 "Timer On" = "タイマー有効";
 "Timer Off" = "タイマー無効";
+"Signed In" = "ログイン済み";
 "Signed Out" = "未ログイン";
 "Checking…" = "確認中…";
 "Offline" = "接続できません";
@@ -34,6 +35,8 @@
 
 /* Errors */
 "Invalid router URL." = "ルーターの URL が正しくありません。";
+"Invalid pause duration." = "一時解除の時間が正しくありません。";
+"Failed to save password to Keychain (error %d)." = "パスワードをキーチェーンに保存できませんでした（エラー %d）。";
 "Password is required to sign in." = "ログインするにはパスワードを設定してください。";
 "Sign-in failed. Check your username and password." = "ログインに失敗しました。ユーザー名とパスワードを確認してください。";
 "Could not read the router token." = "ルーターからトークンを取得できませんでした。";
