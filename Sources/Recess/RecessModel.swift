@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ServiceManagement
 import SwiftUI
 
 @MainActor
@@ -13,6 +14,7 @@ final class RecessModel: ObservableObject {
         static let routerURL = "routerURL"
         static let username = "username"
         static let pausedUntil = "pausedUntil"
+        static let registeredOpenAtLogin = "registeredOpenAtLogin"
     }
 
     private let client = RouterClient()
@@ -23,6 +25,7 @@ final class RecessModel: ObservableObject {
     @Published var routerURLString: String
     @Published var username: String
     @Published var hasPassword: Bool
+    @Published var openAtLogin = false
     @Published var routerStatus: RouterStatus?
     @Published var pausedUntil: Date?
     @Published var isBusy = false
@@ -38,6 +41,8 @@ final class RecessModel: ObservableObject {
         self.routerURLString = savedURL
         self.username = savedUser
         self.hasPassword = Keychain.hasPassword()
+        registerAtLoginOnce()
+        self.openAtLogin = SMAppService.mainApp.status == .enabled
 
         let timestamp = defaults.double(forKey: DefaultsKey.pausedUntil)
         if timestamp > 0 {
@@ -95,6 +100,7 @@ final class RecessModel: ObservableObject {
 
     func refreshStatus() {
         pruneExpiredPause()
+        openAtLogin = SMAppService.mainApp.status == .enabled
         cancelRefresh()
         guard let url = Self.normalizedBaseURL(from: routerURLString) else {
             routerStatus = nil
@@ -184,7 +190,8 @@ final class RecessModel: ObservableObject {
     static func parseURL(_ url: URL) -> URLAction? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == "recess",
-              let action = components.host?.lowercased() else {
+              let action = components.host?.lowercased(),
+              components.path.isEmpty || components.path == "/" else {
             return nil
         }
         switch action {
@@ -199,6 +206,31 @@ final class RecessModel: ObservableObject {
             return .resume
         default:
             return nil
+        }
+    }
+
+    func setOpenAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+            statusMessage = nil
+        }
+        openAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    private func registerAtLoginOnce() {
+        guard !UserDefaults.standard.bool(forKey: DefaultsKey.registeredOpenAtLogin) else { return }
+        do {
+            try SMAppService.mainApp.register()
+            UserDefaults.standard.set(true, forKey: DefaultsKey.registeredOpenAtLogin)
+        } catch {
+            NSLog("Recess couldn't register to open at login: %@", error.localizedDescription)
         }
     }
 

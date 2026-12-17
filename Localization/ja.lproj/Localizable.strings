@@ -26,6 +26,7 @@
 "Enter password" = "パスワードを入力";
 "Save" = "保存";
 "Settings saved." = "設定を保存しました。";
+"Open at Login" = "ログイン時に開く";
 
 /* Footer */
 "Settings" = "設定";

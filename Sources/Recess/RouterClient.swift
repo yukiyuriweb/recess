@@ -44,6 +44,7 @@ struct RouterClient: Sendable {
     private static let spacerGIFPrefix = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
 
     private let session: URLSession
+    private let cookieStorage: HTTPCookieStorage?
 
     init() {
         let config = URLSessionConfiguration.ephemeral
@@ -55,6 +56,7 @@ struct RouterClient: Sendable {
         config.httpAdditionalHeaders = [
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
         ]
+        self.cookieStorage = config.httpCookieStorage
         self.session = URLSession(configuration: config)
     }
 
@@ -164,12 +166,21 @@ struct RouterClient: Sendable {
             .map { "\(Self.formEncode($0.0))=\(Self.formEncode($0.1))" }
             .joined(separator: "&")
 
+        if let host = baseURL.host,
+           let cookie = HTTPCookie(properties: [
+               .domain: host,
+               .path: "/",
+               .name: "mobile",
+               .value: "false",
+           ]) {
+            cookieStorage?.setCookie(cookie)
+        }
+
         var request = URLRequest(url: baseURL.appendingPathComponent("login.cgi"))
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue(baseURL.absoluteString, forHTTPHeaderField: "Origin")
         request.setValue(loginURL.absoluteString, forHTTPHeaderField: "Referer")
-        request.setValue("mobile=false", forHTTPHeaderField: "Cookie")
         request.httpBody = Data(body.utf8)
 
         let (_, response) = try await session.data(for: request)
