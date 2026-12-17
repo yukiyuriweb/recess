@@ -212,7 +212,23 @@ struct RouterClient: Sendable {
     @discardableResult
     private func signOutQuietly(baseURL: URL) async -> Bool {
         let logoutURL = baseURL.appendingPathComponent("logout.html")
-        return (try? await getASCII(url: logoutURL, referer: baseURL.appendingPathComponent("/"))) != nil
+        guard let html = try? await getASCII(url: logoutURL, referer: baseURL.appendingPathComponent("/")) else {
+            return false
+        }
+        guard html.contains("logout.cgi"), let token = Self.extractToken(from: html) else {
+            return (try? await !isSignedIn(baseURL: baseURL)) ?? false
+        }
+        var request = URLRequest(url: baseURL.appendingPathComponent("logout.cgi"))
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue(baseURL.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue(logoutURL.absoluteString, forHTTPHeaderField: "Referer")
+        request.httpBody = Data("httoken=\(Self.formEncode(token))".utf8)
+        guard let (_, response) = try? await session.data(for: request),
+              (try? validate(response)) != nil else {
+            return false
+        }
+        return (try? await !isSignedIn(baseURL: baseURL)) ?? false
     }
 
     private func fetchKidsTimerEnabled(baseURL: URL, token: String) async throws -> Bool? {
