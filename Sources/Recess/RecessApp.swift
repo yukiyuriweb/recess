@@ -172,11 +172,18 @@ private struct PanelView: View {
 
             Divider()
 
-            Toggle(String(localized: "Open at Login"), isOn: Binding(
-                get: { model.openAtLogin },
-                set: { model.setOpenAtLogin($0) }
-            ))
-            .font(.callout)
+            HStack {
+                Text("Open at Login")
+                    .font(.callout)
+                Spacer()
+                Toggle("Open at Login", isOn: Binding(
+                    get: { model.openAtLogin },
+                    set: { model.setOpenAtLogin($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
         }
         .padding(12)
         .glassEffect(.regular, in: .rect(cornerRadius: 12))

@@ -216,6 +216,7 @@ final class RecessModel: ObservableObject {
             } else {
                 try SMAppService.mainApp.unregister()
             }
+            UserDefaults.standard.set(true, forKey: DefaultsKey.registeredOpenAtLogin)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
