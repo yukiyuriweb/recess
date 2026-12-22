@@ -4,7 +4,7 @@ A small macOS menu bar utility to temporarily pause the Buffalo AirStation (WSR-
 
 ## Build and install
 
-Requires macOS 26 or later and Swift 6.2.
+Requires macOS 27 or later and Swift 6.4.
 
 ```sh
 ./build.sh --install
