@@ -79,7 +79,7 @@ struct RouterClient: Sendable {
 
     /// Sets the Kids Timer temporary cancel hours (1..12) or 0 to resume immediately.
     /// Returns the observed `kids_timer_enable` state if readable.
-    /// If this call had to sign in, it signs back out afterward so other devices are not locked out.
+    /// Always signs out after succeeding so neither Recess nor a browser session leaves the router locked out.
     @discardableResult
     func setCancelHours(_ hours: Int, baseURL: URL, username: String, password: String?) async throws -> (kidsTimerEnabled: Bool?, signedOut: Bool) {
         guard (0...12).contains(hours) else {
@@ -141,7 +141,7 @@ struct RouterClient: Sendable {
             if didSignIn { await signOutQuietly(baseURL: baseURL) }
             throw error
         }
-        let signedOut = didSignIn ? await signOutQuietly(baseURL: baseURL) : false
+        let signedOut = await signOutQuietly(baseURL: baseURL)
         return (enabled, signedOut)
     }
 
