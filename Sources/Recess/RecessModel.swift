@@ -18,8 +18,10 @@ final class RecessModel: ObservableObject {
     }
 
     private let client = RouterClient()
+    private let sshInspector = SSHHostInspector()
     private var refreshTask: Task<Void, Never>?
     private var refreshID: UUID?
+    private var detailTask: Task<Void, Never>?
     private var expirationTask: Task<Void, Never>?
 
     @Published var routerURLString: String
@@ -33,6 +35,11 @@ final class RecessModel: ObservableObject {
     @Published var statusMessage: String?
     @Published var errorMessage: String?
     @Published var showSettings = false
+
+    @Published var snapshot: RouterSnapshot?
+    @Published var sshHosts: [SSHHostInfo] = []
+    @Published var isLoadingDetails = false
+    @Published var detailsError: String?
 
     init() {
         let defaults = UserDefaults.standard
@@ -240,6 +247,44 @@ final class RecessModel: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
+    func sshHost(for device: RouterDevice) -> SSHHostInfo? {
+        sshHosts.first { $0.matches(device: device) }
+    }
+
+    func refreshDetails() {
+        guard !isLoadingDetails, !isBusy else { return }
+        guard let url = Self.normalizedBaseURL(from: routerURLString) else {
+            detailsError = RouterError.invalidURL.errorDescription
+            return
+        }
+        cancelRefresh()
+        detailTask?.cancel()
+        let user = username.isEmpty ? Self.defaultUsername : username
+        let password = Keychain.loadPassword()
+        isLoadingDetails = true
+        detailsError = nil
+
+        detailTask = Task {
+            defer {
+                isLoadingDetails = false
+                detailTask = nil
+            }
+            async let sshResult = sshInspector.inspectAll()
+            do {
+                let result = try await client.fetchSnapshot(baseURL: url, username: user, password: password)
+                guard !Task.isCancelled else { return }
+                snapshot = result.snapshot
+                routerStatus = result.signedOut ? .signedOut : .signedIn(kidsTimerEnabled: result.snapshot.kidsTimerEnabled)
+            } catch {
+                guard !Task.isCancelled else { return }
+                detailsError = error.localizedDescription
+            }
+            let hosts = await sshResult
+            guard !Task.isCancelled else { return }
+            sshHosts = hosts
+        }
+    }
+
     // MARK: - Private
 
     private func submit(hours: Int) {
@@ -250,6 +295,7 @@ final class RecessModel: ObservableObject {
             return
         }
         cancelRefresh()
+        cancelDetails()
         let user = username.isEmpty ? Self.defaultUsername : username
         let password = Keychain.loadPassword()
 
@@ -288,6 +334,12 @@ final class RecessModel: ObservableObject {
         refreshTask = nil
         refreshID = nil
         isRefreshing = false
+    }
+
+    private func cancelDetails() {
+        detailTask?.cancel()
+        detailTask = nil
+        isLoadingDetails = false
     }
 
     private func setPausedUntil(_ date: Date?) {

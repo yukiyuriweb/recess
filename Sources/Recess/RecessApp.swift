@@ -14,6 +14,11 @@ struct RecessApp: App {
                 .accessibilityLabel("Recess")
         }
         .menuBarExtraStyle(.window)
+
+        Window("Recess", id: "management") {
+            ManagementWindowView(model: model)
+        }
+        .defaultSize(width: 960, height: 640)
     }
 }
 
@@ -39,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 private struct PanelView: View {
     @ObservedObject var model: RecessModel
+    @Environment(\.openWindow) private var openWindow
     @State private var draftURL = ""
     @State private var draftUsername = ""
     @State private var draftPassword = ""
@@ -210,6 +216,16 @@ private struct PanelView: View {
             .buttonStyle(.borderless)
 
             Spacer()
+
+            Button {
+                openWindow(id: "management")
+                NSApp.activate(ignoringOtherApps: true)
+            } label: {
+                Image(systemName: "macwindow")
+                    .font(.callout)
+            }
+            .buttonStyle(.borderless)
+            .help(String(localized: "Open Details Window"))
 
             Button {
                 model.openAdminPage()
