@@ -295,6 +295,7 @@ final class RecessModel: ObservableObject {
             return
         }
         cancelRefresh()
+        cancelDetails()
         let user = username.isEmpty ? Self.defaultUsername : username
         let password = Keychain.loadPassword()
 
@@ -333,6 +334,12 @@ final class RecessModel: ObservableObject {
         refreshTask = nil
         refreshID = nil
         isRefreshing = false
+    }
+
+    private func cancelDetails() {
+        detailTask?.cancel()
+        detailTask = nil
+        isLoadingDetails = false
     }
 
     private func setPausedUntil(_ date: Date?) {

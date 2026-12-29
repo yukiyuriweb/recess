@@ -33,7 +33,6 @@ struct RouterInfo: Sendable, Equatable {
     var switchMode: String?
     var easyMeshEnabled: Bool?
     var lanMAC: String?
-    var lanIP: String?
     var wanIP: String?
     var ipv6Status: String?
 }
@@ -306,16 +305,16 @@ struct SSHHostInfo: Sendable, Equatable, Identifiable {
 
     func matches(device: RouterDevice) -> Bool {
         let devName = device.name.lowercased().replacingOccurrences(of: ".local", with: "")
-        let candidates = [localHostName, hostName, alias]
+        guard !devName.isEmpty && devName != "unknown" else { return false }
+
+        let hostCandidates = [localHostName, hostName]
             .compactMap { $0?.lowercased().replacingOccurrences(of: ".local", with: "") }
             .filter { !$0.isEmpty }
-        if !devName.isEmpty && devName != "unknown" {
-            for c in candidates {
-                if devName == c || devName.contains(c) || c.contains(devName) {
-                    return true
-                }
+        for c in hostCandidates {
+            if devName == c || (c.count >= 3 && (devName.contains(c) || c.contains(devName))) {
+                return true
             }
         }
-        return false
+        return devName == alias.lowercased()
     }
 }

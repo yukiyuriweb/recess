@@ -215,7 +215,7 @@ struct ManagementWindowView: View {
                     GroupBox(String(localized: "Pause Kids Timer")) {
                         HStack(spacing: 8) {
                             ForEach(RecessModel.pauseOptions, id: \.self) { hours in
-                                Button("\(hours)h") {
+                                Button(pauseLabel(for: hours)) {
                                     model.pause(hours: hours)
                                 }
                                 .buttonStyle(.bordered)
@@ -282,6 +282,12 @@ struct ManagementWindowView: View {
                 .padding(10)
 
                 Divider()
+
+                if model.detailsError != nil {
+                    errorBanner
+                        .padding(10)
+                    Divider()
+                }
 
                 if model.snapshot == nil {
                     loadingOrEmpty
@@ -380,7 +386,7 @@ struct ManagementWindowView: View {
                             .foregroundStyle(snapshot.kidsTimerEnabled == true ? .green : .secondary)
                             Spacer()
                             ForEach(RecessModel.pauseOptions, id: \.self) { hours in
-                                Button("\(hours)h") {
+                                Button(pauseLabel(for: hours)) {
                                     model.pause(hours: hours)
                                 }
                                 .buttonStyle(.bordered)
@@ -624,6 +630,15 @@ struct ManagementWindowView: View {
             .font(.callout)
         }
     }
+
+    private func pauseLabel(for hours: Int) -> String {
+        switch hours {
+        case 1: String(localized: "1h")
+        case 2: String(localized: "2h")
+        case 6: String(localized: "6h")
+        default: "\(hours)h"
+        }
+    }
 }
 
 private struct DeviceDetailView: View {
@@ -810,7 +825,12 @@ private struct SSHHostCard: View {
 
 private struct ScheduleGridView: View {
     let schedule: KidsTimerSchedule
-    private static let dayLabels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    private static let dayLabels: [String] = {
+        let formatter = DateFormatter()
+        formatter.locale = .current
+        let symbols = formatter.shortWeekdaySymbols ?? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        return symbols.count == 7 ? symbols : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    }()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -835,7 +855,7 @@ private struct ScheduleGridView: View {
                         RoundedRectangle(cornerRadius: 2)
                             .fill(allowed ? Color.green.opacity(0.75) : Color.red.opacity(0.35))
                             .frame(height: 10)
-                            .help("\(Self.dayLabels[day]) \(hour):00 - \(allowed ? "Allow" : "Block")")
+                            .help("\(Self.dayLabels[day]) \(hour):00 - \(allowed ? String(localized: "Allowed") : String(localized: "Blocked"))")
                     }
                 }
             }

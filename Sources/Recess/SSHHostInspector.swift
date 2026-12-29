@@ -12,7 +12,12 @@ struct SSHHostInspector: Sendable {
     echo "===DISKINFO==="
     diskutil info / 2>/dev/null | grep -E "File System Personality:|Protocol:|SMART Status:|Disk Size:|Container Free Space:|Solid State:"
     echo "===APFS==="
-    diskutil apfs list 2>/dev/null | grep -E "Size \(Capacity Ceiling\):|Capacity In Use By Volumes:|Capacity Not Allocated:" | head -n 3
+    APFS_CONTAINER=$(diskutil info / 2>/dev/null | awk -F': *' '/APFS Container:/{print $2; exit}')
+    if [ -n "$APFS_CONTAINER" ]; then
+        diskutil apfs list "$APFS_CONTAINER" 2>/dev/null | grep -E "Size \(Capacity Ceiling\):|Capacity In Use By Volumes:|Capacity Not Allocated:" | head -n 3
+    else
+        diskutil apfs list 2>/dev/null | grep -E "Size \(Capacity Ceiling\):|Capacity In Use By Volumes:|Capacity Not Allocated:" | head -n 3
+    fi
     echo "===BATT==="
     pmset -g batt 2>/dev/null | tr '\n' ' '
     echo ""
@@ -68,11 +73,27 @@ struct SSHHostInspector: Sendable {
             )
         }
 
+        // Drain stdout and stderr concurrently to avoid deadlocking if output exceeds pipe buffer size.
+        nonisolated(unsafe) var outData = Data()
+        nonisolated(unsafe) var errData = Data()
+        let ioGroup = DispatchGroup()
+        ioGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            ioGroup.leave()
+        }
+        ioGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            ioGroup.leave()
+        }
+
         // Guard against hung SSH sessions.
         let semaphore = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in semaphore.signal() }
         if semaphore.wait(timeout: .now() + 8) == .timedOut {
             process.terminate()
+            _ = ioGroup.wait(timeout: .now() + 2)
             return SSHHostInfo(
                 alias: alias,
                 fetchedAt: now,
@@ -81,8 +102,7 @@ struct SSHHostInspector: Sendable {
             )
         }
 
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        _ = ioGroup.wait(timeout: .now() + 2)
         let output = String(data: outData, encoding: .utf8) ?? ""
         let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
