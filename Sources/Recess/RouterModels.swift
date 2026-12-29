@@ -311,7 +311,7 @@ struct SSHHostInfo: Sendable, Equatable, Identifiable {
             .compactMap { $0?.lowercased().replacingOccurrences(of: ".local", with: "") }
             .filter { !$0.isEmpty }
         for c in hostCandidates {
-            if devName == c || (c.count >= 3 && (devName.contains(c) || c.contains(devName))) {
+            if devName == c || (devName.count >= 3 && c.count >= 3 && (devName.contains(c) || c.contains(devName))) {
                 return true
             }
         }

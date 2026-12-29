@@ -62,9 +62,14 @@ struct SSHHostInspector: Sendable {
         process.standardOutput = outPipe
         process.standardError = errPipe
 
+        // Register termination handler before run() to avoid missing an immediate exit.
+        let semaphore = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in semaphore.signal() }
+
         do {
             try process.run()
         } catch {
+            process.terminationHandler = nil
             return SSHHostInfo(
                 alias: alias,
                 fetchedAt: now,
@@ -89,8 +94,6 @@ struct SSHHostInspector: Sendable {
         }
 
         // Guard against hung SSH sessions.
-        let semaphore = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in semaphore.signal() }
         if semaphore.wait(timeout: .now() + 8) == .timedOut {
             process.terminate()
             _ = ioGroup.wait(timeout: .now() + 2)
